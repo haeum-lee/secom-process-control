@@ -1,27 +1,34 @@
 import pandas as pd
-from sklearn.model_selection import train_test_split
+
+from clean_data import select_feature_columns
 from load_data import load_secom
-from clean_data import clean_features
+
 
 def get_processed_data():
+    """Split by time before fitting feature selection and median imputation."""
     features, labels = load_secom()
-    features = clean_features(features)
+    dates = pd.to_datetime(labels["timestamp"], format="%d/%m/%Y %H:%M:%S")
+    order = dates.sort_values(kind="stable").index
+    features = features.loc[order]
+    outcomes = labels.loc[order, "label"]
 
-    X = features
-    y = labels['label']
+    train_end = int(len(features) * 0.60)
+    validation_end = int(len(features) * 0.80)
+    X_train = features.iloc[:train_end]
+    X_val = features.iloc[train_end:validation_end]
+    X_test = features.iloc[validation_end:]
+    retained = select_feature_columns(X_train)
+    medians = X_train.loc[:, retained].median()
 
-    X_train, X_test, y_train, y_test = train_test_split(
-        X, y, test_size=0.2, stratify=y, random_state=42
-    )
+    def transform(partition):
+        return partition.loc[:, retained].fillna(medians)
 
-    train_medians = X_train.median()
-    X_train = X_train.fillna(train_medians)
-    X_test = X_test.fillna(train_medians)
-
-    return X_train, X_test, y_train, y_test
-
-if __name__ == '__main__':
-    X_train, X_test, y_train, y_test = get_processed_data()
-    print("X_train shape:", X_train.shape)
-    print("X_test shape:", X_test.shape)
-    print("Missing values remaining:", X_train.isna().sum().sum() + X_test.isna().sum().sum())
+    splits = [
+        (transform(X_train), outcomes.iloc[:train_end]),
+        (transform(X_val), outcomes.iloc[train_end:validation_end]),
+        (transform(X_test), outcomes.iloc[validation_end:]),
+    ]
+    print(f"Sensor features: {features.shape[1]} → {len(retained)}")
+    for name, (X, y) in zip(("Train", "Validation", "Test"), splits):
+        print(f"{name}: {len(X)} runs, {y.eq(1).sum()} failures")
+    return splits
